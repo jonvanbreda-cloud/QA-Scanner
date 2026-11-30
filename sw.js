@@ -1,4 +1,4 @@
-const CACHE_NAME = 'qa-scanner-v1';
+const CACHE_NAME = 'qa-scanner-v3';
 const APP_FILES = ['./', './index.html', './manifest.json'];
 
 self.addEventListener('install', (event) => {
