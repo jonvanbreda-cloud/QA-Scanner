@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>QA Meter & Fill Scanner</title>
+  <link rel="manifest" href="manifest.json" />
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@7/dist/tesseract.min.js"></script>
+  <style>
+    :root { --bg: #0f172a; --card: #1e293b; --text: #f8fafc; --accent: #38bdf8; --ok: #22c55e; --warn: #f59e0b; --muted: #94a3b8; }
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
+    body { margin: 0; padding: 16px; background: var(--bg); color: var(--text); padding-bottom: 40px; }
+    h1 { font-size: 1.3rem; margin: 0 0 4px; }
+    .status { font-size: 0.85rem; color: var(--muted); margin-bottom: 16px; }
+    .card { background: var(--card); border-radius: 12px; padding: 14px; margin-bottom: 12px; }
+    .card-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 8px; }
+    .card-header h2 { font-size: 1rem; margin: 0; color: var(--accent); }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    label { display: block; font-size: 0.75rem; color: var(--muted); margin-bottom: 4px; }
+    input { width: 100%; padding: 9px; border-radius: 8px; border: 1px solid #334155; background: #0f172a; color: #fff; font-size: 0.95rem; }
+    button { border: none; border-radius: 8px; padding: 10px 14px; font-weight: 600; font-size: 0.9rem; cursor: pointer; }
+    .btn-scan { background: var(--accent); color: #0f172a; }
+    .btn-primary { background: var(--ok); color: #0f172a; width: 100%; padding: 14px; font-size: 1rem; margin-top: 6px; }
+    .btn-secondary { background: #334155; color: #fff; width: 100%; padding: 12px; margin-top: 8px; }
+
+    /* 12-Can Formula Table */
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 0.9rem; }
+    th { text-align: left; color: var(--muted); font-size: 0.75rem; padding: 6px 4px; border-bottom: 1px solid #334155; }
+    td { padding: 5px 4px; border-bottom: 1px solid #1e293b; }
+    td input { padding: 6px 8px; font-size: 0.9rem; }
+    .vol-cell { font-weight: 600; color: var(--ok); text-align: right; }
+    .summary-bar { display: flex; justify-content: space-between; margin-top: 10px; padding-top: 10px; border-top: 1px solid #334155; font-size: 0.9rem; }
+
+    /* Live Camera Overlay */
+    #scannerModal { display: none; position: fixed; inset: 0; background: #000; z-index: 100; flex-direction: column; }
+    #videoWrap { position: relative; flex: 1; overflow: hidden; display: flex; align-items: center; justify-content: center; }
+    video { width: 100%; height: 100%; object-fit: cover; }
+    #targetBox {
+      position: absolute; width: 88%; height: 52%; border: 3px solid var(--accent);
+      border-radius: 12px; box-shadow: 0 0 0 9999px rgba(0,0,0,0.55); pointer-events: none;
+    }
+    #scannerControls { padding: 16px; background: #0f172a; text-align: center; }
+    #scaleBanner { font-size: 1rem; font-weight: 700; color: var(--warn); margin-bottom: 6px; display: none; }
+    #livePreview { font-size: 0.8rem; color: var(--ok); min-height: 22px; margin-bottom: 10px; word-break: break-word; }
+    .modal-btns { display: flex; gap: 10px; }
+    canvas { display: none; }
+  </style>
+</head>
+<body>
+
+  <h1>QA Meter & Fill Scanner</h1>
+  <div id="engineStatus" class="status">Loading offline OCR engine...</div>
+
+  <!-- Batch Info & Persistent Tare -->
+  <div class="card">
+    <div class="grid">
+      <div>
+        <label for="batchID">Tank / Batch ID</label>
+        <input id="batchID" type="text" placeholder="e.g. Tank 4" />
+      </div>
+      <div>
+        <label for="tareWeight">Can Tare Weight (g) — Saved</label>
+        <input id="tareWeight" inputmode="decimal" placeholder="e.g. 13.5" oninput="saveTareAndRecalc()" />
+      </div>
+    </div>
+  </div>
+
+  <!-- 1. Anton Paar DMA 4501 -->
+  <div class="card">
+    <div class="card-header">
+      <h2>1. DMA 4501</h2>
+      <button class="btn-scan" onclick="startScan('dma')">Scan DMA</button>
+    </div>
+    <div class="grid">
+      <div><label>Alcohol (% v/v)</label><input id="alcohol" inputmode="decimal" /></div>
+      <div><label>Density (g/cm³)</label><input id="density" inputmode="decimal" oninput="recalcVolumes()" /></div>
+      <div><label>SG</label><input id="sg" inputmode="decimal" /></div>
+      <div><label>O₂ (ppm)</label><input id="o2" inputmode="decimal" /></div>
+      <div><label>CO₂ (vol.)</label><input id="co2" inputmode="decimal" /></div>
+    </div>
+  </div>
+
+  <!-- 2. Titrator & Refractometer -->
+  <div class="card">
+    <div class="card-header">
+      <h2>2. Acidity & Brix</h2>
+      <div style="display:flex; gap:6px;">
+        <button class="btn-scan" onclick="startScan('acidity')">Acidity</button>
+        <button class="btn-scan" onclick="startScan('brix')">Brix</button>
+      </div>
+    </div>
+    <div class="grid">
+      <div><label>Acidity (Titrator)</label><input id="acidity" inputmode="decimal" /></div>
+      <div><label>Brix (Refractometer)</label><input id="brix" inputmode="decimal" /></div>
+    </div>
+  </div>
+
+  <!-- 3. 12-Can Scale & Fill Volume Table -->
+  <div class="card">
+    <div class="card-header">
+      <h2>3. Fill Volumes (12 Cans)</h2>
+      <button class="btn-scan" onclick="startScan('scale')">Scan Scale Live</button>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:18%">Can</th>
+          <th style="width:44%">Gross Weight (g)</th>
+          <th style="width:38%; text-align:right;">Fill Vol (mL)</th>
+        </tr>
+      </thead>
+      <tbody id="canTableBody"></tbody>
+    </table>
+    <div class="summary-bar">
+      <span>Average Fill:</span>
+      <strong id="avgFill" style="color:var(--accent)">— mL</strong>
+    </div>
+  </div>
+
+  <!-- Save & Export -->
+  <button class="btn-primary" onclick="saveSample()">Save Trial to Log (<span id="logCount">0</span>)</button>
+  <button class="btn-secondary" onclick="exportCSV()">Export All Trials to CSV</button>
+  <button class="btn-secondary" style="background:#7f1d1d" onclick="clearLog()">Clear Saved Log</button>
+
+  <!-- Live Camera Modal -->
+  <div id="scannerModal">
+    <div id="videoWrap">
+      <video id="video" playsinline autoplay muted></video>
+      <div id="targetBox"></div>
+    </div>
+    <div id="scannerControls">
+      <div id="scaleBanner"></div>
+      <div id="livePreview">Frame the instrument display inside the box...</div>
+      <div class="modal-btns">
+        <button id="nextCanBtn" class="btn-scan" style="display:none; flex:1;" onclick="forceNextCan()">Arm Next Can</button>
+        <button class="btn-secondary" style="margin-top:0; flex:1;" onclick="stopScan()">Done / Close</button>
+      </div>
+    </div>
+  </div>
+  <canvas id="frameCanvas"></canvas>
+
+  <script>
+    let worker = null;
+    let stream = null;
+    let scanTimer = null;
+    let isRecognizing = false;
+    let activeInstrument = null;
+    let audioCtx = null;
+
+    // Scale state machine
+    let currentCanIdx = 0;        // 0 to 11
+    let lastScaleReading = null;
+    let stableCount = 0;
+    let waitingForRemoval = false;
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('./sw.js');
+    }
+
+    // Build 12-can table & load persistent tare weight
+    function initUI() {
+      const savedTare = localStorage.getItem('can_tare_weight');
+      if (savedTare !== null) document.getElementById('tareWeight').value = savedTare;
+
+      const tbody = document.getElementById('canTableBody');
+      tbody.innerHTML = '';
+      for (let i = 1; i <= 12; i++) {
+        tbody.innerHTML += `
+          <tr>
+            <td>Can ${i}</td>
+            <td><input id="canGross_${i}" inputmode="decimal" placeholder="0.0" oninput="recalcVolumes()" /></td>
+            <td class="vol-cell" id="canVol_${i}">—</td>
+          </tr>`;
+      }
+      updateLogCount();
+    }
+
+    async function initOCR() {
+      try {
+        worker = await Tesseract.createWorker('eng');
+        document.getElementById('engineStatus').textContent = 'OCR Ready (Works Offline)';
+      } catch (err) {
+        document.getElementById('engineStatus').textContent = 'OCR failed to load. Open once while online.';
+      }
+    }
+
+    initUI();
+    initOCR();
+
+    // Short beep (works on iOS Safari where vibrate does not)
+    function playBeep(freq = 880, duration = 120) {
+      try {
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.frequency.value = freq;
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + duration / 1000);
+      } catch (e) {}
+    }
+
+    function saveTareAndRecalc() {
+      localStorage.setItem('can_tare_weight', document.getElementById('tareWeight').value);
+      recalcVolumes();
+    }
+
+    function recalcVolumes() {
+      const density = parseFloat(document.getElementById('density').value);
+      const tare = parseFloat(document.getElementById('tareWeight').value) || 0;
+      let sumVol = 0, countVol = 0;
+
+      for (let i = 1; i <= 12; i++) {
+        const gross = parseFloat(document.getElementById(`canGross_${i}`).value);
+        const volCell = document.getElementById(`canVol_${i}`);
+        if (!isNaN(gross) && !isNaN(density) && density > 0) {
+          const vol = (gross - tare) / density;
+          volCell.textContent = vol.toFixed(1) + ' mL';
+          sumVol += vol;
+          countVol++;
+        } else {
+          volCell.textContent = '—';
+        }
+      }
+      document.getElementById('avgFill').textContent = countVol > 0 ? (sumVol / countVol).toFixed(1) + ' mL' : '— mL';
+    }
+
+    async function startScan(instrument) {
+      if (!worker) return alert('OCR engine is still loading.');
+      // Unlock iOS audio on user tap
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+
+      activeInstrument = instrument;
+      document.getElementById('scannerModal').style.display = 'flex';
+      const banner = document.getElementById('scaleBanner');
+      const nextBtn = document.getElementById('nextCanBtn');
+      const targetBox = document.getElementById('targetBox');
+
+      if (instrument === 'scale') {
+        // Start at the first empty can slot (or Can 1 if all full)
+        currentCanIdx = 0;
+        for (let i = 1; i <= 12; i++) {
+          if (!document.getElementById(`canGross_${i}`).value) { currentCanIdx = i - 1; break; }
+        }
+        lastScaleReading = null;
+        stableCount = 0;
+        waitingForRemoval = false;
+        banner.style.display = 'block';
+        nextBtn.style.display = 'block';
+        targetBox.style.height = '32%'; // Tighter crop for scale LCD
+        updateScaleBanner();
+      } else {
+        banner.style.display = 'none';
+        nextBtn.style.display = 'none';
+        targetBox.style.height = '52%';
+      }
+
+      document.getElementById('livePreview').textContent = 'Scanning ' + instrument.toUpperCase() + '...';
+
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: false
+        });
+        const video = document.getElementById('video');
+        video.srcObject = stream;
+        await video.play();
+
+        const intervalMs = (instrument === 'scale') ? 650 : 1100;
+        scanTimer = setInterval(processFrame, intervalMs);
+      } catch (e) {
+        alert('Camera permission denied or HTTPS required.');
+        stopScan();
+      }
+    }
+
+    function updateScaleBanner(extra = '') {
+      const banner = document.getElementById('scaleBanner');
+      if (currentCanIdx >= 12) {
+        banner.style.color = 'var(--ok)';
+        banner.textContent = 'All 12 cans recorded!';
+      } else if (waitingForRemoval) {
+        banner.style.color = 'var(--ok)';
+        banner.textContent = `Can ${currentCanIdx} locked! Remove can (or tap Arm Next)`;
+      } else {
+        banner.style.color = 'var(--warn)';
+        banner.textContent = `Ready for Can ${currentCanIdx + 1} of 12 ${extra}`;
+      }
+    }
+
+    function forceNextCan() {
+      waitingForRemoval = false;
+      lastScaleReading = null;
+      stableCount = 0;
+      updateScaleBanner();
+    }
+
+    function stopScan() {
+      clearInterval(scanTimer);
+      if (stream) stream.getTracks().forEach(t => t.stop());
+      stream = null;
+      isRecognizing = false;
+      document.getElementById('scannerModal').style.display = 'none';
+    }
+
+    async function processFrame() {
+      if (isRecognizing || !stream) return;
+      const video = document.getElementById('video');
+      if (video.readyState < 2) return;
+
+      isRecognizing = true;
+      const canvas = document.getElementById('frameCanvas');
+      const ctx = canvas.getContext('2d');
+
+      const cropW = video.videoWidth * 0.88;
+      const cropH = video.videoHeight * (activeInstrument === 'scale' ? 0.32 : 0.52);
+      const startX = (video.videoWidth - cropW) / 2;
+      const startY = (video.videoHeight - cropH) / 2;
+
+      canvas.width = cropW;
+      canvas.height = cropH;
+      ctx.drawImage(video, startX, startY, cropW, cropH, 0, 0, cropW, cropH);
+
+      try {
+        const { data: { text } } = await worker.recognize(canvas);
+        const cleanText = text.replace(/\s+/g, ' ').trim();
+        document.getElementById('livePreview').textContent = cleanText || 'Looking for digits...';
+        parseTextForInstrument(cleanText, activeInstrument);
+      } catch (err) {
+        console.error(err);
+      } finally {
+        isRecognizing = false;
+      }
+    }
+
+    function extractByRegex(text, regex, min, max) {
+      const match = text.match(regex);
+      if (!match) return null;
+      const val = parseFloat(match[1]);
+      return (val >= min && val <= max) ? match[1] : null;
+    }
+
+    function parseTextForInstrument(text, instrument) {
+      if (instrument === 'scale') {
+        handleScaleText(text);
+        return;
+      }
+
+      let matched = false;
+      if (instrument === 'dma') {
+        const alc = extractByRegex(text, /(\d+(?:\.\d+)?)\s*%\s*v\s*\/\s*v/i, 0.0, 25.0);
+        if (alc) { document.getElementById('alcohol').value = alc; matched = true; }
+
+        const dens = extractByRegex(text, /(\d\.\d{3,5})\s*g\s*\/\s*cm/i, 0.90, 1.30);
+        if (dens) { document.getElementById('density').value = dens; recalcVolumes(); matched = true; }
+
+        let sg = extractByRegex(text, /\bSG\b[^0-9]{0,12}(\d\.\d{4,5})/i, 0.90, 1.30);
+        if (!sg) {
+          const allFiveDec = text.match(/\b[01]\.\d{4,5}\b/g) || [];
+          const currentDens = dens || document.getElementById('density').value;
+          sg = allFiveDec.find(n => n !== currentDens) || null;
+        }
+        if (sg) { document.getElementById('sg').value = sg; matched = true; }
+
+        const o2 = extractByRegex(text, /(\d+(?:\.\d+)?)\s*ppm/i, 0.0, 50.0);
+        if (o2) { document.getElementById('o2').value = o2; matched = true; }
+
+        const co2 = extractByRegex(text, /(\d+(?:\.\d+)?)\s*vol\.?/i, 0.0, 10.0);
+        if (co2) { document.getElementById('co2').value = co2; matched = true; }
+
+      } else if (instrument === 'acidity') {
+        const acid = extractByRegex(text, /(\d+(?:\.\d+)?)\s*(?:g\s*\/\s*L|%|pH)/i, 0.0, 50.0)
+                  || extractByRegex(text, /\b(\d+\.\d{1,3})\b/, 0.0, 50.0);
+        if (acid) { document.getElementById('acidity').value = acid; matched = true; }
+
+      } else if (instrument === 'brix') {
+        const brix = extractByRegex(text, /(\d+(?:\.\d+)?)\s*(?:°\s*)?(?:Brix|Bx)/i, 0.0, 40.0);
+        if (brix) { document.getElementById('brix').value = brix; matched = true; }
+      }
+
+      if (matched) playBeep(880, 90);
+    }
+
+    // Scale stabilization: locks when 2 consecutive frames are within 0.5g
+    function handleScaleText(text) {
+      if (currentCanIdx >= 12) return;
+
+      // Match a weight like "385.42 g" or standalone "385.4" (0 to 2000g)
+      const weightStr = extractByRegex(text, /(\d{1,4}\.\d{1,2})\s*g?\b/i, 0.0, 2000.0);
+      if (!weightStr) return;
+      const weight = parseFloat(weightStr);
+
+      // If waiting for the operator to lift the previous can off the scale
+      if (waitingForRemoval) {
+        if (weight < 20.0) {
+          waitingForRemoval = false;
+          lastScaleReading = null;
+          stableCount = 0;
+          updateScaleBanner();
+        }
+        return;
+      }
+
+      // Ignore empty scale (< 50g)
+      if (weight < 50.0) {
+        lastScaleReading = null;
+        stableCount = 0;
+        updateScaleBanner('(Place can)');
+        return;
+      }
+
+      // Check stability within 0.5g
+      if (lastScaleReading !== null && Math.abs(weight - lastScaleReading) <= 0.5) {
+        stableCount++;
+        if (stableCount >= 1) {
+          // Lock in this can!
+          const slot = currentCanIdx + 1;
+          document.getElementById(`canGross_${slot}`).value = weight.toFixed(2);
+          recalcVolumes();
+          playBeep(1046, 150);
+
+          currentCanIdx++;
+          waitingForRemoval = true;
+          lastScaleReading = null;
+          stableCount = 0;
+          updateScaleBanner();
+        }
+      } else {
+        lastScaleReading = weight;
+        stableCount = 0;
+        updateScaleBanner(`(${weight.toFixed(1)}g...)`);
+      }
+    }
+
+    function getLogs() {
+      return JSON.parse(localStorage.getItem('qa_logs') || '[]');
+    }
+
+    function updateLogCount() {
+      document.getElementById('logCount').textContent = getLogs().length;
+    }
+
+    function saveSample() {
+      const logs = getLogs();
+      const density = parseFloat(document.getElementById('density').value);
+      const tare = parseFloat(document.getElementById('tareWeight').value) || 0;
+      const cans = [];
+
+      for (let i = 1; i <= 12; i++) {
+        const g = document.getElementById(`canGross_${i}`).value;
+        const v = (g && density > 0) ? ((parseFloat(g) - tare) / density).toFixed(2) : '';
+        cans.push({ g, v });
+      }
+
+      logs.push({
+        timestamp: new Date().toISOString(),
+        batchID: document.getElementById('batchID').value.replace(/,/g, ' '),
+        tare: document.getElementById('tareWeight').value,
+        alcohol: document.getElementById('alcohol').value,
+        density: document.getElementById('density').value,
+        sg: document.getElementById('sg').value,
+        o2: document.getElementById('o2').value,
+        co2: document.getElementById('co2').value,
+        acidity: document.getElementById('acidity').value,
+        brix: document.getElementById('brix').value,
+        avgFill: document.getElementById('avgFill').textContent.replace(' mL', ''),
+        cans
+      });
+
+      localStorage.setItem('qa_logs', JSON.stringify(logs));
+      updateLogCount();
+
+      // Clear trial fields (keep Tare Weight!)
+      ['alcohol', 'density', 'sg', 'o2', 'co2', 'acidity', 'brix'].forEach(id => document.getElementById(id).value = '');
+      for (let i = 1; i <= 12; i++) document.getElementById(`canGross_${i}`).value = '';
+      recalcVolumes();
+      alert('Trial saved locally! Tare weight kept for next trial.');
+    }
+
+    function exportCSV() {
+      const logs = getLogs();
+      if (!logs.length) return alert('No trials saved yet.');
+      let header = 'Timestamp,BatchID,Tare_g,Alcohol_%vv,Density_gcm3,SG,O2_ppm,CO2_vol,Acidity,Brix,AvgFill_mL';
+      for (let i = 1; i <= 12; i++) header += `,Can${i}_g,Can${i}_mL`;
+      header += '\n';
+
+      const rows = logs.map(r => {
+        const base = `${r.timestamp},${r.batchID},${r.tare},${r.alcohol},${r.density},${r.sg},${r.o2},${r.co2},${r.acidity},${r.brix},${r.avgFill}`;
+        const canCols = (r.cans || []).map(c => `${c.g},${c.v}`).join(',');
+        return `${base},${canCols}`;
+      }).join('\n');
+
+      const blob = new Blob([header + rows], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `QA_Fill_Log_${new Date().toISOString().slice(0,10)}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    function clearLog() {
+      if (confirm('Delete all saved trials from this phone? (Tare weight will stay saved)')) {
+        localStorage.removeItem('qa_logs');
+        updateLogCount();
+      }
+    }
+  </script>
+</body>
+</html>
