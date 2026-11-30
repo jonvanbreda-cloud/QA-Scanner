@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>QA Meter Scanner</title>
+  <link rel="manifest" href="manifest.json" />
+  <!-- Tesseract.js v7 (cached offline by sw.js after first load) -->
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@7/dist/tesseract.min.js"></script>
+  <style>
+    :root { --bg: #0f172a; --card: #1e293b; --text: #f8fafc; --accent: #38bdf8; --ok: #22c55e; --muted: #94a3b8; }
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
+    body { margin: 0; padding: 16px; background: var(--bg); color: var(--text); padding-bottom: 40px; }
+    h1 { font-size: 1.3rem; margin: 0 0 4px; }
+    .status { font-size: 0.85rem; color: var(--muted); margin-bottom: 16px; }
+    .card { background: var(--card); border-radius: 12px; padding: 14px; margin-bottom: 12px; }
+    .card-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+    .card-header h2 { font-size: 1rem; margin: 0; color: var(--accent); }
+    .row { display: flex; gap: 10px; margin-bottom: 8px; }
+    label { display: block; font-size: 0.75rem; color: var(--muted); margin-bottom: 4px; }
+    input { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #334155; background: #0f172a; color: #fff; font-size: 1rem; }
+    button { border: none; border-radius: 8px; padding: 10px 14px; font-weight: 600; font-size: 0.9rem; cursor: pointer; }
+    .btn-scan { background: var(--accent); color: #0f172a; }
+    .btn-primary { background: var(--ok); color: #0f172a; width: 100%; padding: 14px; font-size: 1rem; margin-top: 6px; }
+    .btn-secondary { background: #334155; color: #fff; width: 100%; padding: 12px; margin-top: 8px; }
+    
+    /* Live Camera Overlay */
+    #scannerModal { display: none; position: fixed; inset: 0; background: #000; z-index: 100; flex-direction: column; }
+    #videoWrap { position: relative; flex: 1; overflow: hidden; display: flex; align-items: center; justify-content: center; }
+    video { width: 100%; height: 100%; object-fit: cover; }
+    #targetBox {
+      position: absolute; width: 82%; height: 34%; border: 3px solid var(--accent);
+      border-radius: 12px; box-shadow: 0 0 0 9999px rgba(0,0,0,0.55); pointer-events: none;
+    }
+    #scannerControls { padding: 16px; background: #0f172a; text-align: center; }
+    #livePreview { font-size: 0.85rem; color: var(--ok); min-height: 20px; margin-bottom: 10px; word-break: break-word; }
+    canvas { display: none; }
+  </style>
+</head>
+<body>
+
+  <h1>QA Meter Scanner</h1>
+  <div id="engineStatus" class="status">Loading offline OCR engine...</div>
+
+  <!-- Batch Info -->
+  <div class="card">
+    <label for="batchID">Tank / Batch ID</label>
+    <input id="batchID" type="text" placeholder="e.g. Tank 4 - Run 12" />
+  </div>
+
+  <!-- 1. DMA -->
+  <div class="card">
+    <div class="card-header">
+      <h2>1. DMA (Density & Brix)</h2>
+      <button class="btn-scan" onclick="startScan('dma')">Scan Live</button>
+    </div>
+    <div class="row">
+      <div style="flex:1"><label>Density (g/cm³)</label><input id="density" inputmode="decimal" /></div>
+      <div style="flex:1"><label>Brix (°Bx)</label><input id="brix" inputmode="decimal" /></div>
+    </div>
+  </div>
+
+  <!-- 2. Gas Analyzer -->
+  <div class="card">
+    <div class="card-header">
+      <h2>2. Gas Analyzer (CO₂ & O₂)</h2>
+      <button class="btn-scan" onclick="startScan('gas')">Scan Live</button>
+    </div>
+    <div class="row">
+      <div style="flex:1"><label>CO₂ (g/L)</label><input id="co2" inputmode="decimal" /></div>
+      <div style="flex:1"><label>O₂ (ppb)</label><input id="o2" inputmode="decimal" /></div>
+    </div>
+  </div>
+
+  <!-- 3. Acidity / pH -->
+  <div class="card">
+    <div class="card-header">
+      <h2>3. Acidity / pH</h2>
+      <button class="btn-scan" onclick="startScan('acidity')">Scan Live</button>
+    </div>
+    <label>pH / Titratable Acidity</label>
+    <input id="acidity" inputmode="decimal" />
+  </div>
+
+  <!-- 4. Meter 4 -->
+  <div class="card">
+    <div class="card-header">
+      <h2>4. Meter 4</h2>
+      <button class="btn-scan" onclick="startScan('meter4')">Scan Live</button>
+    </div>
+    <label>Reading</label>
+    <input id="meter4" inputmode="decimal" />
+  </div>
+
+  <!-- Save & Export -->
+  <button class="btn-primary" onclick="saveSample()">Save Sample to Log (<span id="logCount">0</span>)</button>
+  <button class="btn-secondary" onclick="exportCSV()">Export All Samples to CSV</button>
+  <button class="btn-secondary" style="background:#7f1d1d" onclick="clearLog()">Clear Saved Log</button>
+
+  <!-- Live Camera Modal -->
+  <div id="scannerModal">
+    <div id="videoWrap">
+      <!-- playsinline, autoplay, muted are required for iOS Safari -->
+      <video id="video" playsinline autoplay muted></video>
+      <div id="targetBox"></div>
+    </div>
+    <div id="scannerControls">
+      <div id="livePreview">Point box at instrument display...</div>
+      <button class="btn-secondary" onclick="stopScan()">Close Camera</button>
+    </div>
+  </div>
+  <canvas id="frameCanvas"></canvas>
+
+  <script>
+    let worker = null;
+    let stream = null;
+    let scanTimer = null;
+    let isRecognizing = false;
+    let activeInstrument = null;
+
+    // 1. Register Service Worker for offline use
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('./sw.js');
+    }
+
+    // 2. Initialize Tesseract.js v7 Worker
+    async function initOCR() {
+      try {
+        worker = await Tesseract.createWorker('eng');
+        document.getElementById('engineStatus').textContent = 'OCR Ready (Works Offline)';
+      } catch (err) {
+        document.getElementById('engineStatus').textContent = 'OCR failed to load. Open once while online.';
+      }
+    }
+    initOCR();
+    updateLogCount();
+
+    // 3. Start Live Camera Stream
+    async function startScan(instrument) {
+      if (!worker) return alert('OCR engine is still loading.');
+      activeInstrument = instrument;
+      document.getElementById('scannerModal').style.display = 'flex';
+      document.getElementById('livePreview').textContent = 'Scanning ' + instrument.toUpperCase() + '...';
+
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: false
+        });
+        const video = document.getElementById('video');
+        video.srcObject = stream;
+        await video.play();
+
+        // Sample 1 frame every 1.1 seconds directly in memory (no photos saved)
+        scanTimer = setInterval(processFrame, 1100);
+      } catch (e) {
+        alert('Camera permission denied or HTTPS required.');
+        stopScan();
+      }
+    }
+
+    function stopScan() {
+      clearInterval(scanTimer);
+      if (stream) stream.getTracks().forEach(t => t.stop());
+      stream = null;
+      isRecognizing = false;
+      document.getElementById('scannerModal').style.display = 'none';
+    }
+
+    // 4. Crop center target box & run OCR
+    async function processFrame() {
+      if (isRecognizing || !stream) return;
+      const video = document.getElementById('video');
+      if (video.readyState < 2) return;
+
+      isRecognizing = true;
+      const canvas = document.getElementById('frameCanvas');
+      const ctx = canvas.getContext('2d');
+
+      // Crop to the center targeting box (80% width, 35% height) for speed & less glare
+      const cropW = video.videoWidth * 0.8;
+      const cropH = video.videoHeight * 0.35;
+      const startX = (video.videoWidth - cropW) / 2;
+      const startY = (video.videoHeight - cropH) / 2;
+
+      canvas.width = cropW;
+      canvas.height = cropH;
+      ctx.drawImage(video, startX, startY, cropW, cropH, 0, 0, cropW, cropH);
+
+      try {
+        const { data: { text } } = await worker.recognize(canvas);
+        const cleanText = text.replace(/\s+/g, ' ').trim();
+        document.getElementById('livePreview').textContent = cleanText || 'Looking for digits...';
+        parseTextForInstrument(cleanText, activeInstrument);
+      } catch (err) {
+        console.error(err);
+      } finally {
+        isRecognizing = false;
+      }
+    }
+
+    // 5. Unit-based regex parser with min/max decimal sanity checks
+    function extractNumber(text, unitRegex, min, max) {
+      const pattern = new RegExp(`(\\d+(?:\\.\\d+)?)\\s*${unitRegex}`, 'i');
+      const match = text.match(pattern);
+      if (!match) return null;
+      const val = parseFloat(match[1]);
+      return (val >= min && val <= max) ? match[1] : null;
+    }
+
+    function parseTextForInstrument(text, instrument) {
+      let matched = false;
+      if (instrument === 'dma') {
+        const d = extractNumber(text, 'g\\/cm', 0.90, 1.30);
+        const b = extractNumber(text, '(?:°?Brix|Bx)', 0.0, 30.0);
+        if (d) { document.getElementById('density').value = d; matched = true; }
+        if (b) { document.getElementById('brix').value = b; matched = true; }
+      } else if (instrument === 'gas') {
+        const c = extractNumber(text, 'g\\/L', 0.0, 10.0);
+        const o = extractNumber(text, 'ppb', 0.0, 5000.0);
+        if (c) { document.getElementById('co2').value = c; matched = true; }
+        if (o) { document.getElementById('o2').value = o; matched = true; }
+      } else if (instrument === 'acidity') {
+        const ph = extractNumber(text, 'pH', 1.0, 14.0);
+        if (ph) { document.getElementById('acidity').value = ph; matched = true; }
+      } else if (instrument === 'meter4') {
+        const m4 = extractNumber(text, '%', 0.0, 100.0);
+        if (m4) { document.getElementById('meter4').value = m4; matched = true; }
+      }
+
+      if (matched && navigator.vibrate) navigator.vibrate(100);
+    }
+
+    // 6. Save to LocalStorage & Export CSV
+    function getLogs() {
+      return JSON.parse(localStorage.getItem('qa_logs') || '[]');
+    }
+
+    function updateLogCount() {
+      document.getElementById('logCount').textContent = getLogs().length;
+    }
+
+    function saveSample() {
+      const logs = getLogs();
+      logs.push({
+        timestamp: new Date().toISOString(),
+        batchID: document.getElementById('batchID').value.replace(/,/g, ' '),
+        density: document.getElementById('density').value,
+        brix: document.getElementById('brix').value,
+        co2: document.getElementById('co2').value,
+        o2: document.getElementById('o2').value,
+        acidity: document.getElementById('acidity').value,
+        meter4: document.getElementById('meter4').value
+      });
+      localStorage.setItem('qa_logs', JSON.stringify(logs));
+      updateLogCount();
+
+      // Reset fields for next sample
+      ['density', 'brix', 'co2', 'o2', 'acidity', 'meter4'].forEach(id => document.getElementById(id).value = '');
+      alert('Sample saved locally!');
+    }
+
+    function exportCSV() {
+      const logs = getLogs();
+      if (!logs.length) return alert('No samples saved yet.');
+      const header = 'Timestamp,BatchID,Density,Brix,CO2,O2,Acidity,Meter4\n';
+      const rows = logs.map(r => `${r.timestamp},${r.batchID},${r.density},${r.brix},${r.co2},${r.o2},${r.acidity},${r.meter4}`).join('\n');
+      const blob = new Blob([header + rows], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `QA_Log_${new Date().toISOString().slice(0,10)}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    function clearLog() {
+      if (confirm('Delete all saved samples from this phone?')) {
+        localStorage.removeItem('qa_logs');
+        updateLogCount();
+      }
+    }
+  </script>
+</body>
+</html>
